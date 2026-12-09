@@ -255,9 +255,19 @@ router.get('/', requireAuth, requireAdmin, async (_req, res, next) => {
         shippingAddress: decrypt(o.shipping_address_encrypted),
         phone: decrypt(o.phone_encrypted),
         subtotal: Number(o.subtotal),
+        discountAmount: Number(o.discount_amount || 0),
+        couponCode: o.coupon_code || null,
         shippingFee: Number(o.shipping_fee),
         total: Number(o.total),
         status: o.status,
+        items: Array.isArray(o.items)
+          ? o.items.map((it) => ({
+              productId: it.product_id?.toHexString?.() || '',
+              name: it.name,
+              quantity: Number(it.quantity),
+              unitPrice: Number(it.unit_price),
+            }))
+          : [],
         createdAt: o.created_at,
       };
     });

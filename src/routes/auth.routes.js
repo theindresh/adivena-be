@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import multer from 'multer';
@@ -89,16 +90,143 @@ const updateProfileSchema = z.object({
   address: z.string().trim().min(5, 'Address must be at least 5 characters').max(500).optional().or(z.literal('')),
 });
 
+const addressEntrySchema = z.object({
+  label: z.string().trim().min(1, 'Label is required').max(30).default('Home'),
+  name: z.string().trim().min(2, 'Recipient name must be at least 2 characters').max(120),
+  phone: z.string().trim().min(7, 'Phone number must be at least 7 digits').max(20),
+  street: z.string().trim().min(4, 'House / street address is required').max(250),
+  city: z.string().trim().min(2, 'City is required').max(80),
+  state: z.string().trim().max(80).optional().default(''),
+  pincode: z.string().trim().regex(/^[1-9]\d{5}$/, 'Enter a valid 6-digit PIN code'),
+  isDefault: z.boolean().optional().default(false),
+});
+
+function formatFullAddress({ street = '', city = '', state = '', pincode = '' }) {
+  const base = [street, city, state]
+    .map((s) => String(s || '').trim())
+    .filter(Boolean)
+    .join(', ');
+  const pin = String(pincode || '').trim();
+  if (base && pin) return `${base} - ${pin}`;
+  return base || pin;
+}
+
+function parseLegacyAddress(raw = '') {
+  const str = String(raw || '').trim();
+  if (!str) return { street: '', city: '', state: '', pincode: '' };
+
+  let pincode = '';
+  let rest = str;
+  const pinMatch = str.match(/(?:-|,|\s)+([1-9]\d{5})$/);
+  if (pinMatch) {
+    pincode = pinMatch[1];
+    rest = str.slice(0, pinMatch.index).trim().replace(/[,-]+$/, '').trim();
+  }
+
+  const parts = rest.split(',').map((s) => s.trim()).filter(Boolean);
+  if (parts.length >= 3) {
+    const state = parts.pop();
+    const city = parts.pop();
+    return { street: parts.join(', '), city, state, pincode };
+  }
+  if (parts.length === 2) {
+    return { street: parts[0], city: parts[1], state: '', pincode };
+  }
+  return { street: rest, city: '', state: '', pincode };
+}
+
+function formatAddressEntries(doc, decryptedPhone, decryptedAddress, resolvedName) {
+  const rawList = Array.isArray(doc.addresses) ? doc.addresses : [];
+  if (rawList.length > 0) {
+    return rawList.map((entry) => {
+      const street = decrypt(entry.street_encrypted) || '';
+      const city = entry.city || '';
+      const state = entry.state || '';
+      const pincode = entry.pincode || '';
+      const fullAddress =
+        decrypt(entry.address_encrypted) ||
+        formatFullAddress({ street, city, state, pincode });
+      return {
+        id: entry.id,
+        label: entry.label || 'Home',
+        name: entry.name || resolvedName || '',
+        phone: decrypt(entry.phone_encrypted) || decryptedPhone || '',
+        street,
+        city,
+        state,
+        pincode,
+        fullAddress,
+        isDefault: Boolean(entry.is_default),
+      };
+    });
+  }
+
+  if (decryptedAddress) {
+    const parsed = parseLegacyAddress(decryptedAddress);
+    return [
+      {
+        id: 'legacy-default',
+        label: 'Home',
+        name: resolvedName || '',
+        phone: decryptedPhone || '',
+        street: parsed.street,
+        city: parsed.city,
+        state: parsed.state,
+        pincode: parsed.pincode,
+        fullAddress: decryptedAddress,
+        isDefault: true,
+      },
+    ];
+  }
+
+  return [];
+}
+
+function buildEncryptedAddressDoc(input, isDefault) {
+  const fullAddress = formatFullAddress(input);
+  return {
+    id: input.id || crypto.randomUUID(),
+    label: input.label,
+    name: input.name,
+    phone_encrypted: encrypt(input.phone),
+    street_encrypted: encrypt(input.street),
+    city: input.city,
+    state: input.state || '',
+    pincode: input.pincode,
+    address_encrypted: encrypt(fullAddress),
+    is_default: Boolean(isDefault),
+    updated_at: new Date(),
+  };
+}
+
+function getDefaultPrimaryFields(addressDocs, fallbackPhoneEnc, fallbackAddrEnc) {
+  if (!addressDocs || addressDocs.length === 0) {
+    return {
+      phone_encrypted: fallbackPhoneEnc,
+      address_encrypted: null,
+    };
+  }
+  const def = addressDocs.find((a) => a.is_default) || addressDocs[0];
+  return {
+    phone_encrypted: def.phone_encrypted || fallbackPhoneEnc,
+    address_encrypted: def.address_encrypted || fallbackAddrEnc,
+  };
+}
+
 function formatAuthUser(doc, overrides = {}) {
+  const resolvedName = overrides.name ?? doc.name;
+  const phone = decrypt(doc.phone_encrypted);
+  const address = decrypt(doc.address_encrypted);
   return {
     id: doc._id.toHexString(),
-    name: overrides.name ?? doc.name,
+    name: resolvedName,
     email: doc.email,
     role: doc.role,
     avatarUrl: overrides.avatarUrl !== undefined ? overrides.avatarUrl : (doc.avatar_url || null),
     authProvider: doc.auth_provider,
-    phone: decrypt(doc.phone_encrypted),
-    address: decrypt(doc.address_encrypted),
+    phone,
+    address,
+    addresses: formatAddressEntries(doc, phone, address, resolvedName),
   };
 }
 
@@ -313,6 +441,240 @@ router.put('/me', requireAuth, validate(updateProfileSchema), async (req, res, n
     return res.json({
       user: formatAuthUser(updated),
     });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+function materializeExistingAddresses(userDoc) {
+  if (Array.isArray(userDoc.addresses) && userDoc.addresses.length > 0) {
+    return [...userDoc.addresses];
+  }
+  const legacyAddr = decrypt(userDoc.address_encrypted);
+  const legacyPhone = decrypt(userDoc.phone_encrypted) || '';
+  if (!legacyAddr) return [];
+  const parsed = parseLegacyAddress(legacyAddr);
+  return [
+    {
+      id: 'legacy-default',
+      label: 'Home',
+      name: userDoc.name || '',
+      phone_encrypted: encrypt(legacyPhone),
+      street_encrypted: encrypt(parsed.street || legacyAddr),
+      city: parsed.city || '',
+      state: parsed.state || '',
+      pincode: parsed.pincode || '',
+      address_encrypted: encrypt(legacyAddr),
+      is_default: true,
+      updated_at: userDoc.updated_at || new Date(),
+    },
+  ];
+}
+
+router.post('/me/addresses', requireAuth, validate(addressEntrySchema), async (req, res, next) => {
+  try {
+    const userObjId = toObjectId(req.user.id);
+    if (!userObjId) {
+      return res.status(401).json({ error: 'Invalid or expired token' });
+    }
+
+    const { users } = await getCollections();
+    const existingUser = await users.findOne({ _id: userObjId });
+    if (!existingUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const current = materializeExistingAddresses(existingUser);
+    if (current.length >= 10) {
+      return res.status(400).json({ error: 'Maximum 10 saved addresses allowed' });
+    }
+
+    const makeDefault = current.length === 0 || Boolean(req.body.isDefault);
+    const nextList = current.map((a) => ({
+      ...a,
+      is_default: makeDefault ? false : Boolean(a.is_default),
+    }));
+    nextList.push(buildEncryptedAddressDoc(req.body, makeDefault));
+
+    const primary = getDefaultPrimaryFields(
+      nextList,
+      existingUser.phone_encrypted,
+      existingUser.address_encrypted
+    );
+
+    const updated = await users.findOneAndUpdate(
+      { _id: userObjId },
+      {
+        $set: {
+          addresses: nextList,
+          phone_encrypted: primary.phone_encrypted,
+          address_encrypted: primary.address_encrypted,
+          updated_at: new Date(),
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    return res.status(201).json({ user: formatAuthUser(updated) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.put('/me/addresses/:addressId', requireAuth, validate(addressEntrySchema), async (req, res, next) => {
+  try {
+    const userObjId = toObjectId(req.user.id);
+    if (!userObjId) {
+      return res.status(401).json({ error: 'Invalid or expired token' });
+    }
+
+    const { users } = await getCollections();
+    const existingUser = await users.findOne({ _id: userObjId });
+    if (!existingUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const current = materializeExistingAddresses(existingUser);
+    const idx = current.findIndex((a) => a.id === req.params.addressId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Address not found' });
+    }
+
+    const makeDefault = Boolean(req.body.isDefault) || Boolean(current[idx].is_default);
+    const nextList = current.map((a, i) => {
+      if (i === idx) {
+        return buildEncryptedAddressDoc(
+          {
+            ...req.body,
+            id: a.id === 'legacy-default' ? crypto.randomUUID() : a.id,
+          },
+          makeDefault
+        );
+      }
+      return {
+        ...a,
+        is_default: makeDefault ? false : Boolean(a.is_default),
+      };
+    });
+
+    const primary = getDefaultPrimaryFields(
+      nextList,
+      existingUser.phone_encrypted,
+      existingUser.address_encrypted
+    );
+
+    const updated = await users.findOneAndUpdate(
+      { _id: userObjId },
+      {
+        $set: {
+          addresses: nextList,
+          phone_encrypted: primary.phone_encrypted,
+          address_encrypted: primary.address_encrypted,
+          updated_at: new Date(),
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    return res.json({ user: formatAuthUser(updated) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch('/me/addresses/:addressId/default', requireAuth, async (req, res, next) => {
+  try {
+    const userObjId = toObjectId(req.user.id);
+    if (!userObjId) {
+      return res.status(401).json({ error: 'Invalid or expired token' });
+    }
+
+    const { users } = await getCollections();
+    const existingUser = await users.findOne({ _id: userObjId });
+    if (!existingUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const current = materializeExistingAddresses(existingUser);
+    const exists = current.some((a) => a.id === req.params.addressId);
+    if (!exists) {
+      return res.status(404).json({ error: 'Address not found' });
+    }
+
+    const nextList = current.map((a) => ({
+      ...a,
+      is_default: a.id === req.params.addressId,
+    }));
+
+    const primary = getDefaultPrimaryFields(
+      nextList,
+      existingUser.phone_encrypted,
+      existingUser.address_encrypted
+    );
+
+    const updated = await users.findOneAndUpdate(
+      { _id: userObjId },
+      {
+        $set: {
+          addresses: nextList,
+          phone_encrypted: primary.phone_encrypted,
+          address_encrypted: primary.address_encrypted,
+          updated_at: new Date(),
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    return res.json({ user: formatAuthUser(updated) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.delete('/me/addresses/:addressId', requireAuth, async (req, res, next) => {
+  try {
+    const userObjId = toObjectId(req.user.id);
+    if (!userObjId) {
+      return res.status(401).json({ error: 'Invalid or expired token' });
+    }
+
+    const { users } = await getCollections();
+    const existingUser = await users.findOne({ _id: userObjId });
+    if (!existingUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const current = materializeExistingAddresses(existingUser);
+    const target = current.find((a) => a.id === req.params.addressId);
+    if (!target) {
+      return res.status(404).json({ error: 'Address not found' });
+    }
+
+    let nextList = current.filter((a) => a.id !== req.params.addressId);
+    if (nextList.length > 0 && !nextList.some((a) => a.is_default)) {
+      nextList = nextList.map((a, i) => ({ ...a, is_default: i === 0 }));
+    }
+
+    const primary = getDefaultPrimaryFields(
+      nextList,
+      existingUser.phone_encrypted,
+      existingUser.address_encrypted
+    );
+
+    const updated = await users.findOneAndUpdate(
+      { _id: userObjId },
+      {
+        $set: {
+          addresses: nextList,
+          phone_encrypted: primary.phone_encrypted,
+          address_encrypted: primary.address_encrypted,
+          updated_at: new Date(),
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    return res.json({ user: formatAuthUser(updated) });
   } catch (err) {
     return next(err);
   }

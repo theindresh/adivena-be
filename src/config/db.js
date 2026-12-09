@@ -18,6 +18,7 @@ export const COLLECTIONS = {
   STORE_SETTINGS: 'store_settings',
   MEDIA_ASSETS: 'media_assets',
   AGE_GROUPS: 'age_groups',
+  PRODUCT_REVIEWS: 'product_reviews',
 };
 
 let client = null;
@@ -106,6 +107,7 @@ export async function getCollections() {
     storeSettings: db.collection(COLLECTIONS.STORE_SETTINGS),
     mediaAssets: db.collection(COLLECTIONS.MEDIA_ASSETS),
     ageGroups: db.collection(COLLECTIONS.AGE_GROUPS),
+    productReviews: db.collection(COLLECTIONS.PRODUCT_REVIEWS),
   };
 }
 

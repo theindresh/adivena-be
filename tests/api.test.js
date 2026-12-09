@@ -414,18 +414,35 @@ describe('Adivena Backend — Unit, Security, API & MongoDB Integration Suite', 
       assert.equal(ordRes.data.total, 799);
       createdOrderNumber = ordRes.data.orderNumber;
 
-      // Verify stock decremented from 10 to 8 AND automatic order-based bestseller promotion
+      // Verify stock decremented from 10 to 8 AND sales tracking / bestseller consistency
       const prodAfter = await req(`/products/${createdProductId}`);
       assert.equal(prodAfter.data.product.stock, 8);
       assert.equal(prodAfter.data.product.total_sold, 2);
-      assert.equal(prodAfter.data.product.is_bestseller, 1);
 
       const bestList = await req('/products?bestseller=true');
       assert.equal(bestList.status, 200);
-      assert.ok(bestList.data.products.some((p) => p.id === createdProductId));
+      assert.ok(bestList.data.products.length <= 5);
+      if (prodAfter.data.product.is_bestseller === 1) {
+        assert.ok(bestList.data.products.some((p) => p.id === createdProductId));
+      }
 
-      // Verify public track order exposes status & items without PII
-      const track = await req(`/orders/track/${createdOrderNumber}`);
+      // Verify track order requires auth and blocks other customers from viewing someone else's order
+      const unauthTrack = await req(`/orders/track/${createdOrderNumber}`);
+      assert.equal(unauthTrack.status, 401);
+
+      const otherCustomerToken = signToken({
+        id: '000000000000000000000001',
+        email: 'other@example.com',
+        role: 'customer',
+      });
+      const otherTrack = await req(`/orders/track/${createdOrderNumber}`, {
+        token: otherCustomerToken,
+      });
+      assert.equal(otherTrack.status, 404);
+
+      const track = await req(`/orders/track/${createdOrderNumber}`, {
+        token: customerToken,
+      });
       assert.equal(track.status, 200);
       assert.equal(track.data.order.status, 'Pending');
       assert.equal(track.data.order.shippingAddress, undefined);

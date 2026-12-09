@@ -16,6 +16,7 @@ const createOrderSchema = z.object({
   shippingAddress: z.string().trim().min(8).max(500),
   phone: z.string().trim().min(7).max(20),
   couponCode: z.string().trim().max(40).toUpperCase().optional().or(z.literal('')),
+  paymentMethod: z.enum(['PREPAID', 'COD']).optional().default('PREPAID'),
   items: z
     .array(
       z.object({
@@ -43,16 +44,25 @@ async function restoreStock(productsCol, decrementedItems) {
   }
 }
 
-// Public safe order status lookup (no sensitive PII exposed)
-router.get('/track/:orderNumber', async (req, res, next) => {
+// Authenticated order status lookup scoped strictly to the order owner (or admin)
+router.get('/track/:orderNumber', requireAuth, async (req, res, next) => {
   try {
+    const userObjId = toObjectId(req.user.id);
+    if (!userObjId) {
+      return res.status(401).json({ error: 'Invalid or expired token' });
+    }
+
     const clean = String(req.params.orderNumber).trim().replace(/^#/, '').toUpperCase();
     if (!/^ORD-[A-Z0-9-]+$/.test(clean)) {
-      return res.status(400).json({ error: 'Enter a valid order number (e.g. ORD-8841)' });
+      return res.status(400).json({ error: 'Enter a valid order number (e.g. ORD-9101)' });
     }
 
     const { orders } = await getCollections();
-    const order = await orders.findOne({ order_number: clean });
+    const filter =
+      req.user.role === 'admin'
+        ? { order_number: clean }
+        : { order_number: clean, user_id: userObjId };
+    const order = await orders.findOne(filter);
     if (!order) {
       return res.status(404).json({ error: `Order ${clean} was not found` });
     }
@@ -61,7 +71,10 @@ router.get('/track/:orderNumber', async (req, res, next) => {
       order: {
         orderNumber: order.order_number,
         status: order.status,
+        paymentMethod: order.payment_method || 'PREPAID',
         subtotal: Number(order.subtotal),
+        discountAmount: Number(order.discount_amount || 0),
+        couponCode: order.coupon_code || null,
         shippingFee: Number(order.shipping_fee),
         total: Number(order.total),
         createdAt: order.created_at,
@@ -84,7 +97,7 @@ router.post('/', requireAuth, validate(createOrderSchema), async (req, res, next
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
 
-  const { shippingAddress, phone, couponCode, items } = req.body;
+  const { shippingAddress, phone, couponCode, paymentMethod, items } = req.body;
   let products;
   const decremented = [];
 
@@ -167,6 +180,7 @@ router.post('/', requireAuth, validate(createOrderSchema), async (req, res, next
       coupon_code: appliedCode,
       shipping_fee: shippingFee,
       total,
+      payment_method: paymentMethod,
       status: 'Pending',
       items: resolvedItems,
       created_at: now,
@@ -196,6 +210,7 @@ router.post('/', requireAuth, validate(createOrderSchema), async (req, res, next
       couponCode: appliedCode,
       shippingFee,
       total,
+      paymentMethod,
       status: 'Pending',
     });
   } catch (err) {
@@ -222,9 +237,19 @@ router.get('/my', requireAuth, async (req, res, next) => {
       shippingAddress: decrypt(o.shipping_address_encrypted),
       phone: decrypt(o.phone_encrypted),
       subtotal: Number(o.subtotal),
+      discountAmount: Number(o.discount_amount || 0),
+      couponCode: o.coupon_code || null,
       shippingFee: Number(o.shipping_fee),
       total: Number(o.total),
+      paymentMethod: o.payment_method || 'PREPAID',
       status: o.status,
+      items: Array.isArray(o.items)
+        ? o.items.map((it) => ({
+            name: it.name,
+            quantity: Number(it.quantity),
+            unitPrice: Number(it.unit_price),
+          }))
+        : [],
       createdAt: o.created_at,
     }));
 
@@ -259,6 +284,7 @@ router.get('/', requireAuth, requireAdmin, async (_req, res, next) => {
         couponCode: o.coupon_code || null,
         shippingFee: Number(o.shipping_fee),
         total: Number(o.total),
+        paymentMethod: o.payment_method || 'PREPAID',
         status: o.status,
         items: Array.isArray(o.items)
           ? o.items.map((it) => ({

@@ -156,6 +156,127 @@ router.get('/', async (req, res, next) => {
   }
 });
 
+const reviewSchema = z.object({
+  rating: z.coerce.number().int().min(1, 'Rating must be between 1 and 5').max(5),
+  comment: z.string().trim().min(5, 'Please write at least 5 characters').max(800),
+});
+
+router.get('/:id/reviews', async (req, res, next) => {
+  try {
+    const objId = toObjectId(req.params.id);
+    if (!objId) {
+      return res.status(400).json({ error: 'Invalid product ID' });
+    }
+    const { products, productReviews } = await getCollections();
+    const prod = await products.findOne({ _id: objId }, { projection: { _id: 1, rating: 1, reviews_count: 1 } });
+    if (!prod) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
+
+    const rows = await productReviews
+      .find({ product_id: objId })
+      .sort({ updated_at: -1, _id: -1 })
+      .limit(50)
+      .toArray();
+
+    return res.json({
+      rating: Number(prod.rating ?? 4.8),
+      reviewsCount: Number(prod.reviews_count ?? 0),
+      reviews: rows.map((r) => ({
+        id: r._id.toHexString(),
+        userName: r.user_name,
+        rating: Number(r.rating),
+        comment: r.comment,
+        verifiedPurchase: Boolean(r.verified_purchase),
+        createdAt: r.updated_at || r.created_at,
+      })),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/reviews', requireAuth, validate(reviewSchema), async (req, res, next) => {
+  try {
+    const prodObjId = toObjectId(req.params.id);
+    const userObjId = toObjectId(req.user.id);
+    if (!prodObjId || !userObjId) {
+      return res.status(400).json({ error: 'Invalid ID' });
+    }
+
+    const { products, productReviews, orders, users } = await getCollections();
+    const prod = await products.findOne({ _id: prodObjId });
+    if (!prod) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
+
+    const [userDoc, purchasedOrder] = await Promise.all([
+      users.findOne({ _id: userObjId }, { projection: { name: 1 } }),
+      orders.findOne(
+        {
+          user_id: userObjId,
+          status: { $ne: 'Cancelled' },
+          'items.product_id': prodObjId,
+        },
+        { projection: { _id: 1 } }
+      ),
+    ]);
+
+    const now = new Date();
+    const userName = userDoc?.name || req.user.name || 'Parent';
+
+    await productReviews.updateOne(
+      { product_id: prodObjId, user_id: userObjId },
+      {
+        $set: {
+          user_name: userName,
+          rating: Number(req.body.rating),
+          comment: req.body.comment,
+          verified_purchase: Boolean(purchasedOrder),
+          updated_at: now,
+        },
+        $setOnInsert: {
+          product_id: prodObjId,
+          user_id: userObjId,
+          created_at: now,
+        },
+      },
+      { upsert: true }
+    );
+
+    const allReviews = await productReviews
+      .find({ product_id: prodObjId })
+      .sort({ updated_at: -1, _id: -1 })
+      .toArray();
+
+    const avgRating =
+      allReviews.length > 0
+        ? Number((allReviews.reduce((s, r) => s + Number(r.rating), 0) / allReviews.length).toFixed(1))
+        : Number(prod.rating ?? 4.8);
+    const totalReviewsCount = Math.max(allReviews.length, Number(prod.reviews_count ?? 0));
+
+    await products.updateOne(
+      { _id: prodObjId },
+      { $set: { rating: avgRating, reviews_count: totalReviewsCount, updated_at: now } }
+    );
+
+    return res.status(201).json({
+      rating: avgRating,
+      reviewsCount: totalReviewsCount,
+      reviews: allReviews.slice(0, 50).map((r) => ({
+        id: r._id.toHexString(),
+        userName: r.user_name,
+        rating: Number(r.rating),
+        comment: r.comment,
+        verifiedPurchase: Boolean(r.verified_purchase),
+        createdAt: r.updated_at || r.created_at,
+      })),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 router.get('/:id', async (req, res, next) => {
   try {
     const objId = toObjectId(req.params.id);

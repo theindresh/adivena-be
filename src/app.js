@@ -49,8 +49,8 @@ const apiLimiter = rateLimit({
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 20,
-  skip: (req) => req.method === 'GET' && req.path === '/me',
+  max: process.env.NODE_ENV === 'production' ? 30 : 200,
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Too many authentication attempts, please try again later.' },
@@ -58,7 +58,9 @@ const authLimiter = rateLimit({
 
 app.use(express.json({ limit: '100kb' }));
 app.use('/api', apiLimiter);
-app.use('/api/auth', authLimiter);
+app.use('/api/auth/login', authLimiter);
+app.use('/api/auth/register', authLimiter);
+app.use('/api/auth/google', authLimiter);
 
 // Centralized API routes
 app.use('/api', apiRoutes);

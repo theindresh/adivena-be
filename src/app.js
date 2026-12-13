@@ -18,10 +18,15 @@ app.set('trust proxy', 1);
 app.use(helmet());
 
 // Strict CORS allowlist
-const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:3000,http://localhost:3001')
-  .split(',')
-  .map((o) => o.trim().replace(/\/+$/, ''))
-  .filter(Boolean);
+const allowedOrigins = Array.from(
+  new Set([
+    'https://adivena.pages.dev',
+    ...(process.env.CORS_ORIGINS || 'http://localhost:3000,http://localhost:3001')
+      .split(',')
+      .map((o) => o.trim().replace(/\/+$/, ''))
+      .filter(Boolean),
+  ])
+);
 
 app.use(
   cors({
@@ -30,7 +35,9 @@ app.use(
       if (!normalized || allowedOrigins.includes(normalized)) {
         return callback(null, true);
       }
-      return callback(new Error('Not allowed by CORS'));
+      const err = new Error('Not allowed by CORS');
+      err.statusCode = 403;
+      return callback(err);
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],

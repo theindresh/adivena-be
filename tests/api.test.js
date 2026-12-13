@@ -115,6 +115,17 @@ describe('Adivena Backend — Unit, Security, API & MongoDB Integration Suite', 
       assert.equal(res.status, 200);
       assert.equal(res.headers.get('access-control-allow-origin'), 'http://localhost:3000');
       assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+
+      const prodRes = await fetch(`${baseUrl}/health`, {
+        headers: { Origin: 'https://adivena.pages.dev' },
+      });
+      assert.equal(prodRes.status, 200);
+      assert.equal(prodRes.headers.get('access-control-allow-origin'), 'https://adivena.pages.dev');
+
+      const blockedRes = await fetch(`${baseUrl}/health`, {
+        headers: { Origin: 'https://evil.example.com' },
+      });
+      assert.equal(blockedRes.status, 403);
     });
 
     it('returns 400 Invalid JSON payload for malformed JSON instead of 500', async () => {

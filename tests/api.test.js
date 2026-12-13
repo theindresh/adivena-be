@@ -127,6 +127,16 @@ describe('Adivena Backend — Unit, Security, API & MongoDB Integration Suite', 
       const res = await req('/non-existent-endpoint');
       assert.equal(res.status, 404);
     });
+
+    it('returns service metadata on root GET /', async () => {
+      const rootUrl = baseUrl.replace(/\/api$/, '/');
+      const res = await fetch(rootUrl);
+      const data = await res.json();
+      assert.equal(res.status, 200);
+      assert.equal(data.service, 'adivena-be');
+      assert.equal(data.status, 'ok');
+      assert.equal(data.health, '/api/health');
+    });
   });
 
   describe('3. Auth, Registration, RBAC & Profile Encryption', () => {

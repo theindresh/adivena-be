@@ -62,6 +62,10 @@ app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/register', authLimiter);
 app.use('/api/auth/google', authLimiter);
 
+app.get('/', (_req, res) => {
+  res.json({ service: 'adivena-be', status: 'ok', health: '/api/health' });
+});
+
 // Centralized API routes
 app.use('/api', apiRoutes);
 

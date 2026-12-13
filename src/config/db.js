@@ -50,14 +50,14 @@ export async function getMongoClient() {
 
   const uri = (process.env.MONGODB_URI || '').trim();
   if (!uri) {
-    throw new Error('MONGODB_URI is not configured in backend .env');
+    throw new Error('MONGODB_URI is not configured in environment variables');
   }
 
   configureSrvDnsIfNeeded(uri);
 
-  // Node's async driver handles high concurrency with a modest pool, keeping Atlas M0 connections light.
+  // Node's async driver handles high concurrency with a modest pool, keeping Atlas M0 connections light across serverless instances.
   const nextClient = new MongoClient(uri, {
-    maxPoolSize: 20, // Async I/O concurrency ceiling without exhausting Atlas M0 connection slots
+    maxPoolSize: Number(process.env.MONGODB_MAX_POOL_SIZE || 10), // Keep per-instance pool modest for Atlas M0 + serverless scaling
     minPoolSize: 0, // Allow idle sockets to close cleanly on shared clusters
     maxIdleTimeMS: 120000, // Reclaim idle connections after 2 minutes
     connectTimeoutMS: 10000, // Tolerate DNS SRV + TLS handshake latency

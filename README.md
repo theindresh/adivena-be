@@ -18,6 +18,7 @@ npm run dev
 
 See `.env.example` for all required variables (`MONGODB_URI`, `MONGODB_DB_NAME=adivena`, `CORS_ORIGINS`, `JWT_SECRET`, `ENCRYPTION_KEY`, `GOOGLE_CLIENT_ID`, `CLOUDINARY_*`, `SENDGRID_*`).
 
-## Deployment (Render)
+## Deployment (Vercel & Render)
 
-Includes `render.yaml` (`healthCheckPath: /api/health`) and `app.set('trust proxy', 1)` for rate limiting behind cloud proxies.
+- **Vercel (Zero-Config Express):** Exports the Express instance from `src/app.js` (`vercel.json` included, `.vercel` gitignored). Configure the environment variables from `.env.example` (plus `NODE_ENV=production`) in Vercel Project Settings and verify `GET /api/health` returns `{"status":"ok","database":"connected"}`. Note that Vercel Serverless Functions enforce a 4.5 MB request body limit on uploads (`/api/media/upload*`).
+- **Render:** Includes `render.yaml` (`healthCheckPath: /api/health`) and `app.set('trust proxy', 1)` for rate limiting behind cloud proxies.
